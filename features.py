@@ -36,6 +36,11 @@ BLOCK_NORM = "L2-Hys"
 # Image Parameters
 IMAGE_SIZE = (32, 32)
 
+# Character classes to exclude from training entirely.
+# Vietnamese plates never use I or Q (to avoid confusion with 1 and 0),
+# so the model should never be able to predict them.
+EXCLUDED_CLASSES = {"I", "J", "O", "N", "Q", "R", "W", "Y"}
+
 # ============================================================================
 # 1. FEATURE EXTRACTION
 # ============================================================================
@@ -96,6 +101,10 @@ def load_dataset(dataset_path: str) -> Tuple[np.ndarray, np.ndarray]:
         label_dir = os.path.join(dataset_path, label)
         
         if not os.path.isdir(label_dir):
+            continue
+
+        # Skip classes that should never be predicted (e.g. I, Q)
+        if label.upper() in EXCLUDED_CLASSES:
             continue
             
         # Iterate through each image in the class directory
@@ -248,14 +257,22 @@ def predict_character(model: SVC, character_image: np.ndarray) -> Tuple[str, flo
     """
     # Extract HOG features and reshape for sklearn (expects 2D array for a single sample)
     features = extract_hog(character_image).reshape(1, -1)
-    
-    # Predict class
-    prediction = model.predict(features)[0]
-    
-    # Predict confidence (highest probability among classes)
+
+    # Get probabilities for every class the model knows about
     probabilities = model.predict_proba(features)[0]
+    classes = model.classes_
+
+    # Safety net: if the model was trained on an older dataset that still
+    # included I/Q, never let them be predicted — fall back to the next
+    # highest-probability class instead.
+    ranked = sorted(zip(classes, probabilities), key=lambda cp: cp[1], reverse=True)
+    for cls, prob in ranked:
+        if cls not in EXCLUDED_CLASSES:
+            return cls, float(prob)
+
+    # Extremely unlikely fallback if every class were excluded
+    prediction = model.predict(features)[0]
     confidence = float(np.max(probabilities))
-    
     return prediction, confidence
 
 # ============================================================================
