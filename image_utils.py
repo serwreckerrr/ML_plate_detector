@@ -1,13 +1,29 @@
+"""
+image_utils.py (HYBRID VERSION)
+
+Sự kết hợp hoàn hảo giữa:
+1. Top-Down Localization: Tìm biển số bằng 3 luồng (Canny, Blackhat, Sobel) + Lọc Top 100.
+2. Advanced Segmentation: Cắt chữ bằng Connected Components, Solidity, Extent.
+3. K-Means Row Sorting: Tự động gom dòng thông minh bằng Machine Learning.
+4. Aspect-Ratio Preserving Normalization: Giữ form chữ khi resize cho SVM.
+"""
+
 import cv2
 import numpy as np
 from typing import Tuple, List, Optional, Dict, Any
+from sklearn.cluster import KMeans
 
 # ==============================================================================
-# TOP-DOWN PLATE DETECTION PIPELINE
+# HẰNG SỐ CẤU HÌNH
+# ==============================================================================
+NORM_SIZE = 32
+PADDING = 4
+
+# ==============================================================================
+# PHẦN 1: TÌM KIẾM VÀ CẮT BIỂN SỐ (TOP-DOWN LOCALIZATION)
 # ==============================================================================
 
 def detect_by_canny(img_gray: np.ndarray) -> List[np.ndarray]:
-    """Tìm khung biển số bằng Canny Edge (Tốt cho xe tối màu/tương phản cao)"""
     v = np.median(img_gray)
     sigma = 0.33
     lower = int(max(0, (1.0 - sigma) * v))
@@ -21,7 +37,6 @@ def detect_by_canny(img_gray: np.ndarray) -> List[np.ndarray]:
     return list(contours)
 
 def detect_by_blackhat(img_gray: np.ndarray) -> List[np.ndarray]:
-    """Tìm khung biển số bằng Blackhat (Tốt cho xe trắng biển trắng)"""
     rectKernel = cv2.getStructuringElement(cv2.MORPH_RECT, (13, 5))
     blackhat = cv2.morphologyEx(img_gray, cv2.MORPH_BLACKHAT, rectKernel)
     
@@ -31,7 +46,6 @@ def detect_by_blackhat(img_gray: np.ndarray) -> List[np.ndarray]:
     gradX = (255 * ((gradX - minVal) / (maxVal - minVal + 1e-5)))
     gradX = gradX.astype("uint8")
     
-    # Loại bỏ nhiễu dọc
     kernel_vert = cv2.getStructuringElement(cv2.MORPH_RECT, (1, 15))
     vert = cv2.morphologyEx(gradX, cv2.MORPH_OPEN, kernel_vert)
     gradX = cv2.subtract(gradX, vert)
@@ -39,15 +53,14 @@ def detect_by_blackhat(img_gray: np.ndarray) -> List[np.ndarray]:
     
     _, thresh = cv2.threshold(gradX, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     thresh = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, rectKernel)
-    erode_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
-    thresh = cv2.erode(thresh, erode_kernel, iterations=2)
-    thresh = cv2.dilate(thresh, erode_kernel, iterations=2)
+    small_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+    thresh = cv2.erode(thresh, small_kernel, iterations=2)
+    thresh = cv2.dilate(thresh, small_kernel, iterations=2)
     
     contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     return list(contours)
 
 def detect_by_horizontal_edges(img_gray: np.ndarray) -> List[np.ndarray]:
-    """Tìm khung bằng cạnh ngang (Lọc bỏ các đường chớp dọc của tản nhiệt xe)"""
     blur = cv2.GaussianBlur(img_gray, (5, 5), 0)
     sobelx = cv2.Sobel(blur, cv2.CV_8U, 1, 0, ksize=3)
     
@@ -63,59 +76,46 @@ def detect_by_horizontal_edges(img_gray: np.ndarray) -> List[np.ndarray]:
     return list(contours)
 
 def order_points(pts: np.ndarray) -> np.ndarray:
-    """Sắp xếp 4 điểm theo thứ tự: Top-Left, Top-Right, Bottom-Right, Bottom-Left"""
     rect = np.zeros((4, 2), dtype="float32")
     s = pts.sum(axis=1)
-    rect[0] = pts[np.argmin(s)]
-    rect[2] = pts[np.argmax(s)]
+    rect[0], rect[2] = pts[np.argmin(s)], pts[np.argmax(s)]
     
     diff = np.diff(pts, axis=1)
-    rect[1] = pts[np.argmin(diff)]
-    rect[3] = pts[np.argmax(diff)]
+    rect[1], rect[3] = pts[np.argmin(diff)], pts[np.argmax(diff)]
     return rect
 
 def _run_topdown_detection(original_image: np.ndarray) -> List[Dict]:
     img_gray = cv2.cvtColor(original_image, cv2.COLOR_BGR2GRAY)
     
-    # Gom tất cả contours từ 3 luồng
     contours_canny = detect_by_canny(img_gray)
     contours_blackhat = detect_by_blackhat(img_gray)
     contours_horiz = detect_by_horizontal_edges(img_gray)
     all_contours = contours_canny + contours_blackhat + contours_horiz
     
-    # LỌC TOP 100 vùng lớn nhất (Rất quan trọng để tránh bùng nổ ứng viên)
+    # Lọc TOP 100 contour lớn nhất để chống nhiễu
     all_contours = sorted(all_contours, key=cv2.contourArea, reverse=True)[:100]
     
     candidates = []
     for c in all_contours:
         rect = cv2.minAreaRect(c)
         (center, (w, h), angle) = rect
-        if w == 0 or h == 0:
-            continue
+        if w == 0 or h == 0: continue
             
         ratio = max(w, h) / min(w, h)
         rect_area = w * h
         real_area = cv2.contourArea(c)
         solidity = real_area / float(rect_area) if rect_area > 0 else 0
         
-        # ĐIỀU KIỆN LỌC HÌNH HỌC (Aspect Ratio, Area, Solidity)
+        # Điều kiện hình học của biển số
         if (1.0 <= ratio <= 6.0) and (rect_area > 500) and (solidity > 0.2):
-            box = cv2.boxPoints(rect)
-            box = box.astype(np.int32)
+            # Ensure box points are a numeric ndarray (float32) for order_points
+            box = np.array(cv2.boxPoints(rect), dtype=np.float32)
             rect_points = order_points(box)
             (tl, tr, br, bl) = rect_points
             
-            # Tính toán kích thước ảnh sau khi cắt
-            widthA = np.sqrt(((br[0] - bl[0]) ** 2) + ((br[1] - bl[1]) ** 2))
-            widthB = np.sqrt(((tr[0] - tl[0]) ** 2) + ((tr[1] - tl[1]) ** 2))
-            maxWidth = max(int(widthA), int(widthB))
-
-            heightA = np.sqrt(((tr[0] - br[0]) ** 2) + ((tr[1] - br[1]) ** 2))
-            heightB = np.sqrt(((tl[0] - bl[0]) ** 2) + ((tl[1] - bl[1]) ** 2))
-            maxHeight = max(int(heightA), int(heightB))
+            maxWidth = max(int(np.linalg.norm(br - bl)), int(np.linalg.norm(tr - tl)))
+            maxHeight = max(int(np.linalg.norm(tr - br)), int(np.linalg.norm(tl - bl)))
             
-            # Chấm điểm để chọn ra biển số đẹp nhất
-            # Ưu tiên các biển có tỷ lệ gần với 1.35 (biển vuông xe máy) hoặc 3.5 (biển dài)
             ar_score = min(abs(ratio - 1.4), abs(ratio - 3.5))
             score = solidity - (0.1 * ar_score)
             
@@ -123,76 +123,248 @@ def _run_topdown_detection(original_image: np.ndarray) -> List[Dict]:
                 'contour': c,
                 'rect_points': rect_points,
                 'dims': (maxWidth, maxHeight),
-                'ratio': ratio,
-                'solidity': solidity,
                 'score': score
             })
             
-    # Sắp xếp các ứng viên theo điểm cao nhất
-    candidates = sorted(candidates, key=lambda x: x['score'], reverse=True)
-    return candidates
+    return sorted(candidates, key=lambda x: x['score'], reverse=True)
+
 
 # ==============================================================================
-# MAIN PUBLIC API COHERENCE (Requirement 10: DO NOT MODIFY STUBS)
+# PHẦN 2: TÁCH CHỮ VÀ SẮP XẾP BẰNG HỌC MÁY (ADVANCED SEGMENTATION W/ SCORE)
 # ==============================================================================
+
+def score_segmentation(chars: List[np.ndarray], boxes: List[Tuple[int, int, int, int]], 
+                       plate_shape: Tuple[int, int]) -> float:
+    """Đánh giá chất lượng phân mảnh bộ chữ dựa trên hình học (Không dùng OCR)."""
+    if not chars or not boxes: return 0.0
+        
+    plate_h, plate_w = plate_shape
+    num_chars = len(chars)
+    
+    # 1. Điểm số lượng (Lý tưởng từ 7-9 chữ)
+    count_diff = abs(num_chars - 8)
+    score_count = max(0.0, 1.0 - (count_diff * 0.2)) 
+    
+    # 2. Điểm đồng đều hình học (Chiều cao và Chiều rộng)
+    heights = [b[3] for b in boxes]
+    widths = [b[2] for b in boxes]
+    
+    cv_h = np.std(heights) / np.mean(heights) if np.mean(heights) > 0 else 1.0
+    cv_w = np.std(widths) / np.mean(widths) if np.mean(widths) > 0 else 1.0
+    score_geometry = max(0.0, 1.0 - (cv_h + cv_w))
+    
+    # 3. Điểm đặc trưng nét chữ (Solidity & Extent)
+    extents, solidities = [], []
+    for c, b in zip(chars, boxes):
+        w, h = b[2], b[3]
+        white_pixels = cv2.countNonZero(c)
+        bbox_area = w * h
+        extents.append(white_pixels / bbox_area if bbox_area > 0 else 0)
+        
+        contours, _ = cv2.findContours(c, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if contours:
+            hull = cv2.convexHull(max(contours, key=cv2.contourArea))
+            hull_area = cv2.contourArea(hull)
+            solidities.append(white_pixels / hull_area if hull_area > 0 else 0)
+        else:
+            solidities.append(0)
+            
+    score_features = (np.mean(extents) + np.mean(solidities)) / 2.0 if extents else 0.0
+    
+    # 4. Điểm phạt dính viền biển số
+    border_touches = 0
+    for x, y, w, h in boxes:
+        if x <= 2 or y <= 2 or (x + w) >= plate_w - 2 or (y + h) >= plate_h - 2:
+            border_touches += 1
+    penalty_border = border_touches * 0.05
+    
+    final_score = (score_count * 0.3) + (score_geometry * 0.4) + (score_features * 0.3) - penalty_border
+    return max(0.0, min(1.0, final_score))
+
+def apply_threshold(image: np.ndarray, method: str, block_size: int = 19, c_val: int = 9) -> np.ndarray:
+    if method == 'adaptive_gaussian':
+        return cv2.adaptiveThreshold(image, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, block_size, c_val)
+    elif method == 'adaptive_mean':
+        return cv2.adaptiveThreshold(image, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, block_size, c_val)
+    elif method == 'otsu':
+        _, binary = cv2.threshold(image, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
+        return binary
+    return image.copy()
+
+def apply_morphology(binary: np.ndarray, mode: str) -> np.ndarray:
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+    if mode == 'opening':
+        return cv2.morphologyEx(binary, cv2.MORPH_OPEN, kernel, iterations=1)
+    elif mode == 'closing':
+        return cv2.morphologyEx(binary, cv2.MORPH_CLOSE, kernel, iterations=1)
+    elif mode == 'opening_closing':
+        opened = cv2.morphologyEx(binary, cv2.MORPH_OPEN, kernel, iterations=1)
+        return cv2.morphologyEx(opened, cv2.MORPH_CLOSE, kernel, iterations=1)
+    elif mode == 'closing_opening':
+        # Giãn nở (Close) trước để hàn gắn các vết nứt/đứt nét (VD: đuôi số 9, eo số 8),
+        # sau đó mới bào mòn (Open) để lọc nhiễu, tránh làm mất nét trước khi hàn gắn.
+        closed = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, kernel, iterations=1)
+        return cv2.morphologyEx(closed, cv2.MORPH_OPEN, kernel, iterations=1)
+    return binary.copy()
+
+def _single_segment_attempt(enhanced_gray: np.ndarray, plate_shape: Tuple[int, int], 
+                            thresh_method: str, block_size: int, c_val: int, morph_mode: str) -> Tuple[List[np.ndarray], List[Tuple[int, int, int, int]], np.ndarray]:
+    """Thực hiện một lượt cắt chữ thử nghiệm theo tham số truyền vào."""
+    plate_h, plate_w = plate_shape
+    binary = apply_threshold(enhanced_gray, thresh_method, block_size, c_val)
+    processed_bin = apply_morphology(binary, mode=morph_mode)
+    
+    num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(processed_bin, connectivity=8)
+    
+    MIN_HEIGHT, MAX_HEIGHT = 0.30 * plate_h, 0.95 * plate_h
+    MIN_WIDTH, MAX_WIDTH   = 0.02 * plate_w, 0.35 * plate_w
+    MIN_AREA, MAX_AREA     = 0.005 * plate_h * plate_w, 0.25 * plate_h * plate_w
+    
+    chars, boxes = [], []
+    for i in range(1, num_labels):
+        x, y, w, h, area = stats[i]
+        aspect_ratio = w / float(h) if h > 0 else 0
+        
+        if not (MIN_AREA < area < MAX_AREA and MIN_HEIGHT < h < MAX_HEIGHT and 
+                MIN_WIDTH < w < MAX_WIDTH and 0.15 < aspect_ratio < 1.0):
+            continue
+            
+        char_crop = processed_bin[y:y+h, x:x+w]
+        extent = area / (w * h) if (w * h) > 0 else 0
+        
+        contours, _ = cv2.findContours(char_crop, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        solidity = 0.0
+        if contours:
+            largest_cnt = max(contours, key=cv2.contourArea)
+            hull = cv2.convexHull(largest_cnt)
+            hull_area = cv2.contourArea(hull)
+            if hull_area > 0: solidity = area / hull_area
+                
+        if 0.15 < extent < 0.90 and solidity > 0.30:
+            chars.append(char_crop)
+            boxes.append((x, y, w, h))
+            
+    return chars, boxes, processed_bin
+
+def segment_characters(plate: np.ndarray, thresh_method: str = 'otsu', morph_mode: str = 'closing_opening') -> Tuple[List[np.ndarray], np.ndarray, List[Tuple[int, int, int, int]]]:
+    """Hàm lõi được nâng cấp lên Dynamic Grid Search: Tự động tìm phương pháp nhị phân tối ưu nhất."""
+    if plate is None or plate.size == 0: return [], plate, []
+    
+    plate_h, plate_w = plate.shape[:2]
+    gray = cv2.cvtColor(plate, cv2.COLOR_BGR2GRAY) if len(plate.shape) == 3 else plate.copy()
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    enhanced = clahe.apply(gray)
+    
+    # Danh sách các tổ hợp cấu hình khôn ngoan để dò tìm nhanh (Fast Grid Search)
+    search_space = [
+        {"method": "adaptive_gaussian", "block": 19, "c": 5, "morph": "closing_opening"},
+        {"method": "adaptive_gaussian", "block": 15, "c": 3, "morph": "closing_opening"},
+        {"method": "otsu", "block": 0, "c": 0, "morph": "closing_opening"},
+        {"method": "adaptive_mean", "block": 19, "c": 5, "morph": "closing_opening"},
+        {"method": "adaptive_gaussian", "block": 23, "c": 7, "morph": "none"}
+    ]
+    
+    best_chars, best_boxes, best_bin = [], [], None
+    best_score = -1.0
+    
+    # Quét qua không gian cấu hình để chọn ra bộ chữ "đẹp nhất"
+    for config in search_space:
+        chars, boxes, bin_img = _single_segment_attempt(
+            enhanced, (plate_h, plate_w), 
+            config["method"], config["block"], config["c"], config["morph"]
+        )
+        score = score_segmentation(chars, boxes, (plate_h, plate_w))
+        
+        if score > best_score:
+            best_score = score
+            best_chars = chars
+            best_boxes = boxes
+            best_bin = bin_img
+            
+    # Vẽ visualization từ kết quả tối ưu nhất tìm được
+    vis_image = plate.copy()
+    for (x, y, w, h) in best_boxes:
+        cv2.rectangle(vis_image, (x, y), (x + w, y + h), (0, 255, 0), 2)
+        
+    return best_chars, vis_image, best_boxes
+
+def sort_characters(boxes: List[Tuple[int, int, int, int]]) -> List[Tuple[int, int, int, int]]:
+    """Tự động nhận diện dòng bằng thuật toán Machine Learning K-Means."""
+    if not boxes: return []
+        
+    centers_y = np.array([y + (h / 2.0) for x, y, w, h in boxes]).reshape(-1, 1)
+    heights = [b[3] for b in boxes]
+    avg_h = np.mean(heights)
+    
+    spread_y = np.max(centers_y) - np.min(centers_y)
+    is_two_rows = spread_y > (avg_h * 0.5)
+    
+    if is_two_rows and len(boxes) >= 2:
+        kmeans = KMeans(n_clusters=2, random_state=42, n_init=10).fit(centers_y)
+        labels = kmeans.labels_
+        
+        cluster_centers = kmeans.cluster_centers_.flatten()
+        top_cluster = np.argmin(cluster_centers)
+        
+        top_row = [boxes[i] for i in range(len(boxes)) if labels[i] == top_cluster]
+        bottom_row = [boxes[i] for i in range(len(boxes)) if labels[i] != top_cluster]
+        
+        top_row = sorted(top_row, key=lambda b: b[0])
+        bottom_row = sorted(bottom_row, key=lambda b: b[0])
+        
+        return top_row + bottom_row
+    else:
+        return sorted(boxes, key=lambda b: b[0])
+
+def normalize_character(char_img: np.ndarray) -> np.ndarray:
+    """Giữ nguyên tỷ lệ chữ, đệm viền đen để chữ không bị méo lệch khi đưa vào SVM."""
+    h, w = char_img.shape[:2]
+    scale = (NORM_SIZE - 2 * PADDING) / max(h, w)
+    new_w, new_h = int(w * scale), int(h * scale)
+    
+    resized = cv2.resize(char_img, (new_w, new_h), interpolation=cv2.INTER_AREA)
+    canvas = np.zeros((NORM_SIZE, NORM_SIZE), dtype=np.uint8)
+    
+    x_offset = (NORM_SIZE - new_w) // 2
+    y_offset = (NORM_SIZE - new_h) // 2
+    canvas[y_offset:y_offset+new_h, x_offset:x_offset+new_w] = resized
+    return canvas
+
+
+# ==============================================================================
+# PHẦN 3: PUBLIC API (Giao tiếp với main.py)
+# ==============================================================================
+
+def preprocess(image: np.ndarray) -> Tuple:
+    """Stub để main.py có thể gọi hàm tiền xử lý (Dù việc này đã được gộp vào find_plate)"""
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    return gray, gray, gray, {"original": image}
 
 def find_plate(original_image: np.ndarray, binary: Optional[np.ndarray] = None) -> Optional[Tuple]:
-    """Hàm giao tiếp chính với main.py, trả về biển số sau khi crop."""
     candidates = _run_topdown_detection(original_image)
-    if not candidates:
-        return None
+    if not candidates: return None
         
-    best = candidates[0] # Lấy biển số có điểm cao nhất
+    best = candidates[0]
     maxWidth, maxHeight = best['dims']
     
-    dst = np.array([
-        [0, 0],
-        [maxWidth - 1, 0],
-        [maxWidth - 1, maxHeight - 1],
-        [0, maxHeight - 1]
-    ], dtype="float32")
-    
-    # Cắt và kéo thẳng biển số (Perspective Transform)
+    dst = np.array([[0, 0], [maxWidth - 1, 0], [maxWidth - 1, maxHeight - 1], [0, maxHeight - 1]], dtype="float32")
     M = cv2.getPerspectiveTransform(best['rect_points'], dst)
     warped_plate = cv2.warpPerspective(original_image, M, (maxWidth, maxHeight))
     
     x, y, w, h = cv2.boundingRect(best['contour'])
-    
-    # Trả về theo định dạng (cropped_plate, contour, bounding_box)
     return (warped_plate, best['contour'], (x, y, w, h))
 
+def correct_perspective(plate: np.ndarray) -> np.ndarray:
+    """Trả về ảnh nguyên bản vì find_plate đã thực hiện thao tác Warp (cắt và làm phẳng)."""
+    return plate
+
 def find_plate_debug(original_image: np.ndarray, binary: Optional[np.ndarray] = None, score_threshold: float = 0.5) -> Tuple:
-    """Hàm dùng để vẽ các box debug (nếu bạn cần xem quá trình bắt khung)."""
     candidates = _run_topdown_detection(original_image)
     vis = original_image.copy()
     
     for idx, c in enumerate(candidates):
-        box = c['rect_points'].astype(np.int32)
-        # Box tốt nhất màu xanh lá, các box còn lại màu đỏ
-        color = (0, 255, 0) if idx == 0 else (0, 0, 255)
+        # ensure rect_points is a proper numpy array of int32 for OpenCV
+        box = np.array(c['rect_points'], dtype=np.int32)
+        color = (0, 255, 0) if idx == 0 else (0, 0, 255) 
         cv2.drawContours(vis, [box], -1, color, 2)
-        
-        label = f"ID:{idx} Solidity:{c['solidity']:.2f} AR:{c['ratio']:.2f}"
-        x, y, w, h = cv2.boundingRect(c['contour'])
-        cv2.putText(vis, label, (x, max(10, y - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
-        
     return (None, vis)
-
-# ==============================================================================
-# PRESERVED CONSTANT COMPATIBILITY STUBS (Giữ nguyên cho main.py chạy được)
-# ==============================================================================
-def preprocess(image: np.ndarray) -> Tuple:
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    return gray, gray, gray, {"original": image}
-
-def segment_characters(plate: np.ndarray, thresh_method: str = 'adaptive_gaussian', morph_mode: str = 'opening_closing') -> Tuple:
-    return [], plate, []
-
-def correct_perspective(plate: np.ndarray) -> np.ndarray:
-    return plate
-
-def sort_characters(boxes: List) -> List:
-    return sorted(boxes, key=lambda b: b[0])
-
-def normalize_character(char_img: np.ndarray) -> np.ndarray:
-    return cv2.resize(char_img, (32, 32))
