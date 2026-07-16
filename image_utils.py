@@ -138,14 +138,16 @@ def _run_topdown_detection(original_image: np.ndarray) -> List[Dict]:
 
             #best so far
             #tính điểm hình học và điểm có ký tự hay không và có contour nhỏ bên trong hay không
-            ar_score = min(abs(ratio - 1.4), abs(ratio - 3.5))
+            score_square = math.exp(-((ratio - 1.2) ** 2) / (2 * (0.25 ** 2)))
+            score_long = math.exp(-((ratio - 5) ** 2) / (2 * (0.35 ** 2)))
+            ar_score = max(score_square, score_long)#guassian thay vì linear
             x, y, w, h = cv2.boundingRect(c)
             bbox = (x, y, w, h)
             child_count = count_child_contours(img_gray, c, bbox)
-            child_score = 1.0 if 3 <= child_count <= 9 else 0.0
+            child_score = 1.0 if child_count >= 3 else 0.0
             char_count = count_inner_blobs(img_gray, rect_points, (maxWidth, maxHeight))
             char_score = 1.0 if char_count >= 7 else max(0.0, 1.0 - 0.15 * abs(char_count - 7))
-            score = solidity - (0.1 * ar_score) + (0.1 * child_score) + (0.1 * char_score)
+            score = (0.1 * solidity) + (0.1 * ar_score) + (0.3 * child_score) + (0.3 * char_score)
 
 
 
