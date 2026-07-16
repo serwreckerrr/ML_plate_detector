@@ -9,6 +9,7 @@ Sự kết hợp hoàn hảo giữa:
 """
 
 import cv2
+import math
 import numpy as np
 from typing import Tuple, List, Optional, Dict, Any
 from sklearn.cluster import KMeans
@@ -92,15 +93,16 @@ def _run_topdown_detection(original_image: np.ndarray) -> List[Dict]:
     contours_horiz = detect_by_horizontal_edges(img_gray)
     all_contours = contours_canny + contours_blackhat + contours_horiz
     
-    # Lọc TOP 100 contour lớn nhất để chống nhiễu
-    all_contours = sorted(all_contours, key=cv2.contourArea, reverse=True)[:100]
+    # Lọc TOP 10 contour lớn nhất để chống nhiễu
+    all_contours = sorted(all_contours, key=cv2.contourArea, reverse=True)[:10]
     
     candidates = []
     for c in all_contours:
         rect = cv2.minAreaRect(c)
         (center, (w, h), angle) = rect
         if w == 0 or h == 0: continue
-            
+        
+        # Tính toán các đặc trưng hình học
         ratio = max(w, h) / min(w, h)
         rect_area = w * h
         real_area = cv2.contourArea(c)
@@ -116,14 +118,51 @@ def _run_topdown_detection(original_image: np.ndarray) -> List[Dict]:
             maxWidth = max(int(np.linalg.norm(br - bl)), int(np.linalg.norm(tr - tl)))
             maxHeight = max(int(np.linalg.norm(tr - br)), int(np.linalg.norm(tl - bl)))
             
+            #chỉ tính điểm hình học
+            # ar_score = min(abs(ratio - 1.4), abs(ratio - 3.5))
+            # score = solidity - (0.1 * ar_score)
+
+            #tính điểm hình học và điểm có ký tự hay không
+            # ar_score = min(abs(ratio - 1.4), abs(ratio - 3.5))
+            # char_count = count_inner_blobs(img_gray, rect_points, (maxWidth, maxHeight))
+            # char_score = 1.0 if char_count >= 7 else max(0.0, 1.0 - 0.15 * abs(char_count - 7))
+            # score = solidity - (0.1 * ar_score) + (0.3 * char_score)
+
+            #tính điểm hình học và điểm số contour nhỏ trong candidate
+            # ar_score = min(abs(ratio - 1.4), abs(ratio - 3.5))
+            # x, y, w, h = cv2.boundingRect(c)
+            # bbox = (x, y, w, h)
+            # child_count = count_child_contours(img_gray, c, bbox)
+            # child_score = 1.0 if 3 <= child_count <= 9 else 0.0
+            # score = solidity - (0.1 * ar_score) + (0.2 * child_score)
+
+            #best so far
+            #tính điểm hình học và điểm có ký tự hay không và có contour nhỏ bên trong hay không
             ar_score = min(abs(ratio - 1.4), abs(ratio - 3.5))
-            score = solidity - (0.1 * ar_score)
-            
+            x, y, w, h = cv2.boundingRect(c)
+            bbox = (x, y, w, h)
+            child_count = count_child_contours(img_gray, c, bbox)
+            child_score = 1.0 if 3 <= child_count <= 9 else 0.0
+            char_count = count_inner_blobs(img_gray, rect_points, (maxWidth, maxHeight))
+            char_score = 1.0 if char_count >= 7 else max(0.0, 1.0 - 0.15 * abs(char_count - 7))
+            score = solidity - (0.1 * ar_score) + (0.1 * child_score) + (0.1 * char_score)
+
+
+
             candidates.append({
                 'contour': c,
                 'rect_points': rect_points,
                 'dims': (maxWidth, maxHeight),
-                'score': score
+                'score': score,
+                # --- lưu chi tiết từng thành phần điểm để debug ---
+                'ratio': ratio,
+                'rect_area': rect_area,
+                'solidity': solidity,
+                'ar_score': ar_score,
+                'child_count': child_count,
+                'child_score': child_score,
+                'char_count': char_count,
+                'char_score': char_score,
             })
             
     return sorted(candidates, key=lambda x: x['score'], reverse=True)
@@ -366,5 +405,119 @@ def find_plate_debug(original_image: np.ndarray, binary: Optional[np.ndarray] = 
         # ensure rect_points is a proper numpy array of int32 for OpenCV
         box = np.array(c['rect_points'], dtype=np.int32)
         color = (0, 255, 0) if idx == 0 else (0, 0, 255) 
-        cv2.drawContours(vis, [box], -1, color, 2)
+        thickness = 3 if idx == 0 else 2
+        cv2.drawContours(vis, [box], -1, color, thickness)
+
+        # Vẽ số thứ tự (khớp với cột "#" trong print_candidates_debug) cạnh góc trên-trái
+        label_pos = tuple(box[0])  # góc tl sau order_points
+        text = str(idx)
+        # nền đen phía sau chữ để dễ đọc trên mọi màu ảnh
+        cv2.putText(vis, text, label_pos, cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 0), 4, cv2.LINE_AA)
+        cv2.putText(vis, text, label_pos, cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2, cv2.LINE_AA)
+
     return (None, vis)
+
+
+#additional functions
+###########################################
+def count_inner_blobs(img_gray, rect_points, dims):
+    maxWidth, maxHeight = dims
+    dst = np.array([[0,0],[maxWidth-1,0],[maxWidth-1,maxHeight-1],[0,maxHeight-1]], dtype="float32")
+    M = cv2.getPerspectiveTransform(rect_points, dst)
+    warped = cv2.warpPerspective(img_gray, M, (maxWidth, maxHeight))
+    
+    _, binary = cv2.threshold(warped, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    num_labels, _, stats, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
+    
+    plate_h, plate_w = warped.shape
+    count = 0
+    for i in range(1, num_labels):
+        x, y, w, h, area = stats[i]
+        ar = w / float(h) if h > 0 else 0
+        # lọc thô: kích thước hợp lý cho 1 ký tự
+        if 0.15*plate_h < h < 0.95*plate_h and 0.02*plate_w < w < 0.35*plate_w and 0.1 < ar < 1.0:
+            count += 1
+    return count
+
+
+def count_child_contours(img_gray: np.ndarray, outer_contour: np.ndarray, 
+                          outer_bbox: Tuple[int, int, int, int]) -> int:
+    """
+    Đếm số contour nhỏ nằm bên trong vùng bounding box của contour ứng viên.
+    Dùng làm tín hiệu phụ để xác nhận "có khả năng chứa ký tự" hay không,
+    mà không cần warp + threshold riêng (nhẹ hơn count_inner_blobs).
+    """
+    x, y, w, h = outer_bbox
+    if w <= 0 or h <= 0:
+        return 0
+    
+    # Cắt vùng ROI theo bounding box của ứng viên (không warp, chỉ crop thô)
+    roi = img_gray[y:y+h, x:x+w]
+    if roi.size == 0:
+        return 0
+    
+    # Nhị phân hóa nhanh bằng Otsu để tìm contour con
+    _, binary = cv2.threshold(roi, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    
+    # RETR_LIST lấy tất cả contour, không phân cấp cha-con (đơn giản, đủ dùng ở đây)
+    contours, _ = cv2.findContours(binary, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    
+    MIN_H, MAX_H = 0.15 * h, 0.95 * h
+    MIN_W, MAX_W = 0.02 * w, 0.35 * w
+    
+    count = 0
+    for c in contours:
+        cx, cy, cw, ch = cv2.boundingRect(c)
+        ar = cw / float(ch) if ch > 0 else 0
+        
+        # Loại các contour dính sát viền ROI (thường là chính contour ngoài, không phải ký tự)
+        if cx <= 1 or cy <= 1 or (cx + cw) >= w - 1 or (cy + ch) >= h - 1:
+            continue
+        
+        if MIN_H < ch < MAX_H and MIN_W < cw < MAX_W and 0.1 < ar < 1.0:
+            count += 1
+            
+    return count
+
+def print_candidates_debug(original_image: np.ndarray) -> List[Dict]:
+    """
+    In bảng điểm chi tiết của các candidate (đã qua lọc hình học) tìm được
+    trong _run_topdown_detection, sắp xếp theo score giảm dần.
+    Không vẽ ảnh, chỉ in ra console để debug nhanh các thành phần điểm.
+    """
+    candidates = _run_topdown_detection(original_image)
+
+    if not candidates:
+        print("Không tìm thấy candidate nào vượt qua bộ lọc hình học (ratio/area/solidity).")
+        return candidates
+
+    header = (
+        f"{'#':<3}{'score':>8}{'ratio':>8}{'area':>10}{'solidity':>10}"
+        f"{'ar_scr':>8}{'child#':>8}{'child_scr':>10}{'char#':>8}{'char_scr':>9}"
+        f"{'dims(WxH)':>14}{'pos(x,y)':>14}"
+    )
+    print(header)
+    print("-" * len(header))
+
+    for idx, cand in enumerate(candidates):
+        w, h = cand['dims']
+        # Lấy góc trên-trái của rect_points làm tọa độ tham chiếu (khớp với vị trí
+        # số thứ tự được vẽ trong find_plate_debug), để dễ dò ra candidate trên ảnh.
+        tl_x, tl_y = cand['rect_points'][0]
+        print(
+            f"{idx:<3}"
+            f"{cand['score']:>8.3f}"
+            f"{cand['ratio']:>8.2f}"
+            f"{cand['rect_area']:>10.0f}"
+            f"{cand['solidity']:>10.3f}"
+            f"{cand['ar_score']:>8.3f}"
+            f"{cand['child_count']:>8d}"
+            f"{cand['child_score']:>10.2f}"
+            f"{cand['char_count']:>8d}"
+            f"{cand['char_score']:>9.3f}"
+            f"{f'{w}x{h}':>14}"
+            f"{f'({tl_x:.0f},{tl_y:.0f})':>14}"
+        )
+
+    print(f"\n=> Candidate được chọn (score cao nhất): #0 (score={candidates[0]['score']:.3f})")
+    return candidates
