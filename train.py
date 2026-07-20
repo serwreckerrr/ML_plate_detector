@@ -9,7 +9,7 @@ Usage:
 """
 
 from pathlib import Path
-from features import train_pipeline
+from features_svm import train_pipeline
 
 DATASET_PATH = "character_dataset/train"
 OUTPUT_MODEL = "models/svm.pkl"

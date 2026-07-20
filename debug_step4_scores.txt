@@ -1,0 +1,8 @@
+   #  method             block   cmorph            #chars   score
+   0  adaptive_gaussian     19   5closing_opening       0   0.000
+   1  adaptive_gaussian     15   3closing_opening       0   0.000
+   2  otsu                   0   0closing_opening       0   0.000
+   3  adaptive_mean         19   5closing_opening       0   0.000
+   4  adaptive_gaussian     23   7none                  8   0.715
+
+  => Cấu hình tốt nhất: '4_adaptive_gaussian_b23_c7_none' (score=0.715, 8 ký tự)

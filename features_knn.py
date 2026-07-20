@@ -2,7 +2,7 @@
 features.py
 
 Classical Machine Learning module for Vietnamese License Plate OCR.
-Handles HOG feature extraction, dataset loading, SVM training, 
+Handles HOG feature extraction, dataset loading, KNN training, 
 evaluation, and character prediction.
 """
 
@@ -12,7 +12,7 @@ import joblib
 import numpy as np
 from typing import Tuple, List, Any
 from skimage.feature import hog
-from sklearn.svm import SVC
+from sklearn.neighbors import KNeighborsClassifier
 from sklearn.model_selection import train_test_split
 from sklearn.metrics import (
     accuracy_score,
@@ -29,17 +29,22 @@ from sklearn.metrics import (
 
 # HOG Parameters
 ORIENTATIONS = 9
-PIXELS_PER_CELL = (8, 8)
+PIXELS_PER_CELL = (4, 4)
 CELLS_PER_BLOCK = (2, 2)
 BLOCK_NORM = "L2-Hys"
 
 # Image Parameters
-IMAGE_SIZE = (32, 32)
+IMAGE_SIZE = (48, 48)
+
+# KNN Parameters
+KNN_N_NEIGHBORS = 5
+KNN_WEIGHTS = "distance"
+KNN_METRIC = "minkowski"  # p=2 -> Euclidean distance
 
 # Character classes to exclude from training entirely.
 # Vietnamese plates never use I or Q (to avoid confusion with 1 and 0),
 # so the model should never be able to predict them.
-EXCLUDED_CLASSES = {"I", "J", "O", "N", "Q", "R", "W", "Y"}
+EXCLUDED_CLASSES = {"I", "Q"}
 
 # ============================================================================
 # 1. FEATURE EXTRACTION
@@ -141,14 +146,13 @@ def split_dataset(X: np.ndarray, y: np.ndarray) -> Tuple[np.ndarray, np.ndarray,
     Returns:
         Tuple containing: X_train, X_val, X_test, y_train, y_val, y_test
     """
-    # First split: 70% Train, 30% Temp (which will become Val and Test)
     X_train, X_temp, y_train, y_temp = train_test_split(
-        X, y, test_size=0.30, random_state=42, stratify=y
+        X, y, test_size=0.3, random_state=42, stratify=y
     )
-    
-    # Second split: Split the 30% Temp equally into 15% Val and 15% Test
+
     X_val, X_test, y_val, y_test = train_test_split(
-        X_temp, y_temp, test_size=0.50, random_state=42, stratify=y_temp
+        X_temp, y_temp, test_size=0.5, random_state=42,
+        stratify=y_temp
     )
     
     return X_train, X_val, X_test, y_train, y_val, y_test
@@ -157,21 +161,25 @@ def split_dataset(X: np.ndarray, y: np.ndarray) -> Tuple[np.ndarray, np.ndarray,
 # 4. MODEL TRAINING
 # ============================================================================
 
-def train_svm(X_train: np.ndarray, y_train: np.ndarray) -> SVC:
+def train_knn(X_train: np.ndarray, y_train: np.ndarray) -> KNeighborsClassifier:
     """
-    Trains a Support Vector Machine (SVM) classifier.
+    Trains a K-Nearest Neighbors (KNN) classifier.
     
     Args:
         X_train (np.ndarray): Training features.
         y_train (np.ndarray): Training labels.
         
     Returns:
-        SVC: The trained scikit-learn SVM model.
+        KNeighborsClassifier: The trained scikit-learn KNN model.
     """
-    # To switch to an RBF kernel, change the initialization to:
-    # model = SVC(kernel="rbf", C=1.0, gamma="scale", probability=True, random_state=42)
-    
-    model = SVC(kernel="linear", probability=True, random_state=42)
+    # To tune the number of neighbors or distance metric, adjust the
+    # KNN_N_NEIGHBORS / KNN_WEIGHTS / KNN_METRIC constants above.
+
+    model = KNeighborsClassifier(
+        n_neighbors=KNN_N_NEIGHBORS,
+        weights=KNN_WEIGHTS,
+        metric=KNN_METRIC
+    )
     model.fit(X_train, y_train)
     
     return model
@@ -180,12 +188,12 @@ def train_svm(X_train: np.ndarray, y_train: np.ndarray) -> SVC:
 # 5. MODEL EVALUATION
 # ============================================================================
 
-def evaluate_model(model: SVC, X_test: np.ndarray, y_test: np.ndarray) -> float:
+def evaluate_model(model: KNeighborsClassifier, X_test: np.ndarray, y_test: np.ndarray) -> float:
     """
     Evaluates the trained model on the testing set and prints performance metrics.
     
     Args:
-        model (SVC): Trained SVM model.
+        model (KNeighborsClassifier): Trained KNN model.
         X_test (np.ndarray): Testing features.
         y_test (np.ndarray): Testing labels.
         
@@ -218,17 +226,17 @@ def evaluate_model(model: SVC, X_test: np.ndarray, y_test: np.ndarray) -> float:
 # 6 & 7. SAVING AND LOADING
 # ============================================================================
 
-def save_model(model: SVC, path: str) -> None:
+def save_model(model: KNeighborsClassifier, path: str) -> None:
     """
     Saves the trained model to disk.
     
     Args:
-        model (SVC): Trained model to save.
-        path (str): File path (e.g., 'svm_model.pkl').
+        model (KNeighborsClassifier): Trained model to save.
+        path (str): File path (e.g., 'knn_model.pkl').
     """
     joblib.dump(model, path)
 
-def load_model(path: str) -> SVC:
+def load_model(path: str) -> KNeighborsClassifier:
     """
     Loads a trained model from disk.
     
@@ -236,7 +244,7 @@ def load_model(path: str) -> SVC:
         path (str): File path to the saved model.
         
     Returns:
-        SVC: Loaded scikit-learn model.
+        KNeighborsClassifier: Loaded scikit-learn model.
     """
     return joblib.load(path)
 
@@ -244,12 +252,12 @@ def load_model(path: str) -> SVC:
 # 8. SINGLE CHARACTER PREDICTION
 # ============================================================================
 
-def predict_character(model: SVC, character_image: np.ndarray) -> Tuple[str, float]:
+def predict_character(model: KNeighborsClassifier, character_image: np.ndarray) -> Tuple[str, float]:
     """
     Predicts the class of a single normalized character image.
     
     Args:
-        model (SVC): Trained SVM model.
+        model (KNeighborsClassifier): Trained KNN model.
         character_image (np.ndarray): Normalized character image.
         
     Returns:
@@ -259,6 +267,7 @@ def predict_character(model: SVC, character_image: np.ndarray) -> Tuple[str, flo
     features = extract_hog(character_image).reshape(1, -1)
 
     # Get probabilities for every class the model knows about
+    # (derived from neighbor vote proportions for KNN)
     probabilities = model.predict_proba(features)[0]
     classes = model.classes_
 
@@ -295,8 +304,8 @@ def train_pipeline(dataset_path: str, output_model: str) -> None:
     X_train, X_val, X_test, y_train, y_val, y_test = split_dataset(X, y)
     print(f"Train size: {len(X_train)} | Val size: {len(X_val)} | Test size: {len(X_test)}")
     
-    print("Step 3: Training SVM classifier (this may take a moment)...")
-    model = train_svm(X_train, y_train)
+    print("Step 3: Training KNN classifier (this may take a moment)...")
+    model = train_knn(X_train, y_train)
     
     print("Step 4: Evaluating the model on the test set...")
     evaluate_model(model, X_test, y_test)
@@ -309,12 +318,12 @@ def train_pipeline(dataset_path: str, output_model: str) -> None:
 # 10. BATCH CHARACTER PREDICTION
 # ============================================================================
 
-def predict_batch(model: SVC, characters: List[np.ndarray]) -> List[Tuple[str, float]]:
+def predict_batch(model: KNeighborsClassifier, characters: List[np.ndarray]) -> List[Tuple[str, float]]:
     """
     Predicts classes for a list of character images.
     
     Args:
-        model (SVC): Trained SVM model.
+        model (KNeighborsClassifier): Trained KNN model.
         characters (List[np.ndarray]): List of normalized character images.
         
     Returns:

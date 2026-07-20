@@ -182,8 +182,8 @@ def score_segmentation(chars: List[np.ndarray], boxes: List[Tuple[int, int, int,
     plate_h, plate_w = plate_shape
     num_chars = len(chars)
     
-    # 1. Điểm số lượng (Lý tưởng từ 7-9 chữ)
-    count_diff = abs(num_chars - 8)
+    # 1. Điểm số lượng (Lý tưởng từ 8-9 chữ)
+    count_diff = abs(num_chars - 8.5)
     score_count = max(0.0, 1.0 - (count_diff * 0.2)) 
     
     # 2. Điểm đồng đều hình học (Chiều cao và Chiều rộng)
@@ -219,7 +219,7 @@ def score_segmentation(chars: List[np.ndarray], boxes: List[Tuple[int, int, int,
             border_touches += 1
     penalty_border = border_touches * 0.05
     
-    final_score = (score_count * 0.3) + (score_geometry * 0.4) + (score_features * 0.3) - penalty_border
+    final_score = (score_count * 0.6) + (score_geometry * 0.4) + (score_features * 0.3) - penalty_border
     return max(0.0, min(1.0, final_score))
 
 def apply_threshold(image: np.ndarray, method: str, block_size: int = 19, c_val: int = 9) -> np.ndarray:
@@ -237,14 +237,14 @@ def apply_morphology(binary: np.ndarray, mode: str) -> np.ndarray:
     if mode == 'opening':
         return cv2.morphologyEx(binary, cv2.MORPH_OPEN, kernel, iterations=1)
     elif mode == 'closing':
-        return cv2.morphologyEx(binary, cv2.MORPH_CLOSE, kernel, iterations=1)
+        return cv2.morphologyEx(binary, cv2.MORPH_CLOSE, kernel, iterations=2)
     elif mode == 'opening_closing':
         opened = cv2.morphologyEx(binary, cv2.MORPH_OPEN, kernel, iterations=1)
-        return cv2.morphologyEx(opened, cv2.MORPH_CLOSE, kernel, iterations=1)
+        return cv2.morphologyEx(opened, cv2.MORPH_CLOSE, kernel, iterations=2)
     elif mode == 'closing_opening':
         # Giãn nở (Close) trước để hàn gắn các vết nứt/đứt nét (VD: đuôi số 9, eo số 8),
         # sau đó mới bào mòn (Open) để lọc nhiễu, tránh làm mất nét trước khi hàn gắn.
-        closed = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, kernel, iterations=1)
+        closed = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, kernel, iterations=2)
         return cv2.morphologyEx(closed, cv2.MORPH_OPEN, kernel, iterations=1)
     return binary.copy()
 
@@ -293,7 +293,7 @@ def segment_characters(plate: np.ndarray, thresh_method: str = 'otsu', morph_mod
     
     plate_h, plate_w = plate.shape[:2]
     gray = cv2.cvtColor(plate, cv2.COLOR_BGR2GRAY) if len(plate.shape) == 3 else plate.copy()
-    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    clahe = cv2.createCLAHE(clipLimit=4.0, tileGridSize=(8, 8))
     enhanced = clahe.apply(gray)
     
     # Danh sách các tổ hợp cấu hình khôn ngoan để dò tìm nhanh (Fast Grid Search)
@@ -523,3 +523,5 @@ def print_candidates_debug(original_image: np.ndarray) -> List[Dict]:
 
     print(f"\n=> Candidate được chọn (score cao nhất): #0 (score={candidates[0]['score']:.3f})")
     return candidates
+
+

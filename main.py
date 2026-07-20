@@ -23,7 +23,7 @@ from image_utils import (
     sort_characters,
     normalize_character,
 )
-from features import load_model, predict_batch
+from features_svm import load_model, predict_batch
 from plate_rules import decode_plate
 
 # ============================================================================

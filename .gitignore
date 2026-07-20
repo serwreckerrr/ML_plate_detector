@@ -34,6 +34,10 @@ env/
 # Project-Specific: Large Datasets (Do not commit raw images/data)
 dataset/
 character_dataset/
+debug_failures/
+all_fonts/
+fonts/
+test/
 
 # Project-Specific: Model Weights & checkpoints (e.g., .h5, .pt, .onnx, .pkl)
 models/
